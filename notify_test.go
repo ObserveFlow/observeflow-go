@@ -397,6 +397,24 @@ func TestRedaction(t *testing.T) {
 	}
 }
 
+func TestFieldsOverLimitsAreTrimmedNotRejected(t *testing.T) {
+	n, srv, l := setup(t, observeflow.Configuration{})
+	fields := observeflow.Fields{"": "empty", strings.Repeat("k", 300): "long"}
+	for i := range 120 {
+		fields[fmt.Sprintf("f%03d", i)] = i
+	}
+	if err := n.Error(errors.New("boom"), fields); err != nil {
+		t.Fatalf("Error: %v", err)
+	}
+	e := only(t, srv)
+	if len(e.GetAttributes()) != 100 || e.GetMessage() != "boom" {
+		t.Errorf("sent %d attributes, message %q", len(e.GetAttributes()), e.GetMessage())
+	}
+	if !l.contains("to fit the service's limits") {
+		t.Errorf("trimming was not logged: %v", l.lines)
+	}
+}
+
 func TestInvalidUTF8IsReplaced(t *testing.T) {
 	n, srv, _ := setup(t, observeflow.Configuration{})
 	if err := n.Notify(errors.New("bad \xff byte"), observeflow.Fields{"k\xfe": "v\xfd"}); err != nil {

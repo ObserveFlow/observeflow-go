@@ -67,6 +67,12 @@ Any other type is ignored, and the SDK logs a line saying so.
 - `time.Time` becomes an RFC 3339 string and `time.Duration` a string such as `1.5s`.
 - Anything else is formatted with `fmt.Sprint`.
 - Fields are copied when you call, so changing the map afterwards has no effect.
+- **Limits:** the service rejects an event with more than 100 fields or with a key that is empty or longer than 128 bytes. So the error itself is never lost, the SDK trims fields to fit before sending:
+  - a field with an empty key is dropped;
+  - a longer key is cut to 128 bytes (if the cut key is already taken, the field is dropped);
+  - past 100 fields, the keys that sort last are dropped.
+  
+  Redaction runs before keys are cut, so a cut key never exposes a filtered value. Trimming is logged at most once every 10 seconds.
 
 **Shared defaults:** `observeflow.New(rawData...)` returns a `*Notifier` that adds the same arguments to every event. It has the same methods as the package, for example `n := observeflow.New(observeflow.Fields{"component": "billing"})`.
 

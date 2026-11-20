@@ -44,6 +44,7 @@ type client struct {
 
 	sent, failed, dropped, rejected atomic.Uint64
 	dropLog                         dropLogger
+	trimLog                         trimLogger
 	unconfiguredOnce                sync.Once
 }
 
@@ -151,6 +152,9 @@ func (c *client) notify(n notice, rawData ...[]any) error {
 	}
 
 	p := capture(st, n, rawData...)
+	if p.trimmed.any() {
+		c.trimLog.trimmed(st, p.event.GetEventId(), p.trimmed)
+	}
 	if n.synchronous || st.cfg.Synchronous {
 		return c.deliver(p)
 	}
@@ -307,5 +311,26 @@ func (d *dropLogger) dropped(st *state, queueSize int) {
 	if now := time.Now(); now.Sub(d.last) >= 10*time.Second {
 		st.logf("event queue is full (%d events); dropped %d event(s)", queueSize, d.pending)
 		d.last, d.pending = now, 0
+	}
+}
+
+// trimLogger reports events whose attributes were trimmed to fit the
+// service's limits, at most once every 10 seconds. Code that attaches too
+// many fields usually does it on every call.
+type trimLogger struct {
+	mu      sync.Mutex
+	last    time.Time
+	pending int
+}
+
+func (l *trimLogger) trimmed(st *state, eventID string, t attributeTrim) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pending++
+	if now := time.Now(); now.Sub(l.last) >= 10*time.Second {
+		st.logf("event %s: dropped %d and shortened %d attribute(s) to fit the service's limits "+
+			"(at most %d attributes, keys of 1 to %d bytes); %d event(s) trimmed since the last report",
+			eventID, t.dropped, t.shortened, maxAttributes, maxAttributeKeyBytes, l.pending)
+		l.last, l.pending = now, 0
 	}
 }

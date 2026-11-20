@@ -2,9 +2,12 @@ package observeflow
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	observeflowv1 "github.com/ObserveFlow/observeflow-proto/observeflow/v1"
 )
@@ -71,6 +74,61 @@ func TestErrorTextSurvivesNilPointers(t *testing.T) {
 	}
 	if got := typeName(err); got != "*observeflow.nilPointerError" {
 		t.Errorf("typeName = %q", got)
+	}
+}
+
+func TestLimitAttributes(t *testing.T) {
+	long := strings.Repeat("a", 200)
+	attrs := map[string]*observeflowv1.AttributeValue{
+		"":                       str("empty"),
+		long:                     str("long"),
+		long + "b":               str("collides once shortened"),
+		strings.Repeat("é", 100): str("two-byte runes"), // 200 bytes
+		"keep":                   str("kept"),
+	}
+	got := limitAttributes(attrs)
+	if got.dropped != 2 || got.shortened != 2 {
+		t.Errorf("trim = %+v, want 2 dropped and 2 shortened", got)
+	}
+	if _, ok := attrs[""]; ok {
+		t.Error("empty key kept")
+	}
+	// Long keys are handled in sorted order, so the shorter original wins.
+	if v := attrs[long[:maxAttributeKeyBytes]]; v.GetStringValue() != "long" {
+		t.Errorf("shortened long key = %v", v)
+	}
+	if v := attrs[strings.Repeat("é", 64)]; v.GetStringValue() != "two-byte runes" {
+		t.Errorf("multi-byte key not cut at a character boundary: %v", attrs)
+	}
+	for k := range attrs {
+		if len(k) == 0 || len(k) > maxAttributeKeyBytes || !utf8.ValidString(k) {
+			t.Errorf("key %q breaks the service's limits", k)
+		}
+	}
+
+	many := make(map[string]*observeflowv1.AttributeValue)
+	for i := range maxAttributes + 50 {
+		many[fmt.Sprintf("k%03d", i)] = integer(int64(i))
+	}
+	if got := limitAttributes(many); got.dropped != 50 || len(many) != maxAttributes {
+		t.Errorf("trim = %+v, %d attributes left", got, len(many))
+	}
+	if _, ok := many["k099"]; !ok {
+		t.Error("kept the wrong keys: k099 should survive, the keys that sort last are dropped")
+	}
+
+	ok := map[string]*observeflowv1.AttributeValue{"a": str("1")}
+	if got := limitAttributes(ok); got.any() || len(ok) != 1 {
+		t.Errorf("attributes within limits were changed: %+v", got)
+	}
+}
+
+func TestRedactionHappensBeforeKeysAreShortened(t *testing.T) {
+	st := &state{cfg: Configuration{}.withDefaults(), filters: lowerAll(defaultParamsFilters)}
+	key := strings.Repeat("x", 150) + "_password"
+	p := capture(st, notice{message: "m", severity: SeverityInfo}, []any{Fields{key: "hunter2"}})
+	if v := p.event.GetAttributes()[key[:maxAttributeKeyBytes]]; v.GetStringValue() != filtered {
+		t.Errorf("shortened key leaked its value: %v", p.event.GetAttributes())
 	}
 }
 

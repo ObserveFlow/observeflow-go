@@ -2,9 +2,11 @@ package observeflow
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +26,11 @@ const (
 	maxCauses = 32
 	// filtered replaces redacted attribute values.
 	filtered = "[FILTERED]"
+	// maxAttributes and maxAttributeKeyBytes match the service's default
+	// limits. The service rejects a whole event that exceeds them, so the SDK
+	// trims attributes instead of losing the error.
+	maxAttributes        = 100
+	maxAttributeKeyBytes = 128
 )
 
 // pending is a captured event waiting to be sent. Stack frames are resolved
@@ -33,6 +40,8 @@ type pending struct {
 	event  *observeflowv1.Event
 	stack  stackSource
 	causes []stackSource // one per event.Causes entry
+	// trimmed describes attributes changed to fit the service's limits.
+	trimmed attributeTrim
 }
 
 // capture builds an event in the caller's goroutine. It copies everything it
@@ -97,7 +106,10 @@ func capture(st *state, n notice, rawData ...[]any) *pending {
 		}
 	}
 	ev.Severity = protoSeverity(severity)
+	// Redact before limiting, so shortening a key cannot cut off the part
+	// that matches a filter.
 	redact(ev.Attributes, st.filters)
+	p.trimmed = limitAttributes(ev.Attributes)
 	return p
 }
 
@@ -270,6 +282,71 @@ func redact(attrs map[string]*observeflowv1.AttributeValue, filters []string) {
 			}
 		}
 	}
+}
+
+// attributeTrim counts the changes limitAttributes made to one event.
+type attributeTrim struct {
+	dropped   int // removed: empty key, a shortened key that collided, or over the count limit
+	shortened int // keys cut to maxAttributeKeyBytes
+}
+
+func (t attributeTrim) any() bool { return t.dropped > 0 || t.shortened > 0 }
+
+// limitAttributes makes attrs fit the service's default limits, so that one
+// bad field never gets the whole event rejected:
+//   - an empty key is removed;
+//   - a key longer than maxAttributeKeyBytes is cut to that length at a
+//     character boundary, unless the shorter key is already taken;
+//   - beyond maxAttributes, the keys that sort last are removed.
+//
+// Long keys and extra keys are handled in sorted order, so the result does
+// not depend on map iteration order.
+func limitAttributes(attrs map[string]*observeflowv1.AttributeValue) attributeTrim {
+	var t attributeTrim
+	if _, ok := attrs[""]; ok {
+		delete(attrs, "")
+		t.dropped++
+	}
+
+	var long []string
+	for k := range attrs {
+		if len(k) > maxAttributeKeyBytes {
+			long = append(long, k)
+		}
+	}
+	slices.Sort(long)
+	for _, k := range long {
+		v := attrs[k]
+		delete(attrs, k)
+		short := truncateKey(k, maxAttributeKeyBytes)
+		if _, taken := attrs[short]; taken {
+			t.dropped++
+			continue
+		}
+		attrs[short] = v
+		t.shortened++
+	}
+
+	if len(attrs) > maxAttributes {
+		keys := slices.Sorted(maps.Keys(attrs))
+		for _, k := range keys[maxAttributes:] {
+			delete(attrs, k)
+			t.dropped++
+		}
+	}
+	return t
+}
+
+// truncateKey cuts s, which is valid UTF-8, to at most n bytes without
+// splitting a character.
+func truncateKey(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func lowerAll(ss []string) []string {
