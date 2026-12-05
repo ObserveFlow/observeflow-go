@@ -1,6 +1,7 @@
 package observeflow
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -8,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"go.opentelemetry.io/otel/trace"
 
 	observeflowv1 "github.com/ObserveFlow/observeflow-proto/observeflow/v1"
 )
@@ -137,5 +140,23 @@ func TestRedactIsCaseInsensitive(t *testing.T) {
 	redact(attrs, lowerAll([]string{"Token"}))
 	if attrs["X-Auth-TOKEN"].GetStringValue() != filtered || attrs["user"].GetStringValue() != "u" {
 		t.Errorf("attrs = %v", attrs)
+	}
+}
+
+func TestContextLinksEventToSpan(t *testing.T) {
+	st := &state{cfg: Configuration{}.withDefaults()}
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{0x4b, 0xf9, 0x2f, 0x35, 0x77, 0xb3, 0x4d, 0xa6, 0xa3, 0xce, 0x92, 0x9d, 0x0e, 0x0e, 0x47, 0x36},
+		SpanID:  trace.SpanID{0x00, 0xf0, 0x67, 0xaa, 0x0b, 0xa9, 0x02, 0xb7},
+	})
+	ctx := trace.ContextWithSpanContext(context.Background(), sc)
+	p := capture(st, notice{err: errors.New("boom"), severity: SeverityError}, []any{ctx})
+	if p.event.GetTraceId() != "4bf92f3577b34da6a3ce929d0e0e4736" || p.event.GetSpanId() != "00f067aa0ba902b7" {
+		t.Errorf("trace context = %q %q", p.event.GetTraceId(), p.event.GetSpanId())
+	}
+	// A context without a span adds nothing.
+	p = capture(st, notice{err: errors.New("boom"), severity: SeverityError}, []any{context.Background()})
+	if p.event.GetTraceId() != "" || p.event.GetSpanId() != "" {
+		t.Errorf("trace context without a span = %q %q", p.event.GetTraceId(), p.event.GetSpanId())
 	}
 }

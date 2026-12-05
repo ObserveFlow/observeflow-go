@@ -95,7 +95,7 @@ For each event:
   - the error's causes;
   - your fields.
 
-Each request also carries the service, environment, app version, hostname, operating system, Go version and SDK version.
+Each request also carries the service, environment, app version, hostname, operating system, Go version and SDK version. When a `context.Context` with an OpenTelemetry span is passed, the event also carries its trace and span IDs.
 
 **Causes.** Every error in the `Unwrap()` chain becomes a cause, with its own type and message, outermost first. For `errors.Join` the chain follows the first error. At most 32 causes are sent.
 
@@ -111,6 +111,38 @@ Each request also carries the service, environment, app version, hostname, opera
 - **Limit:** messages and error texts are not filtered, so don't put secrets or personal data in them.
 
 **Invalid UTF-8** in messages and fields is replaced, because protobuf can't carry it.
+
+## Traces and metrics
+
+ObserveFlow receives traces and metrics in OpenTelemetry's protocol, so use the OpenTelemetry Go SDK and any of its instrumentation libraries (`otelhttp`, `otelgrpc`, database drivers). `observeflowotel` sets it up with your ObserveFlow configuration:
+
+```go
+import "github.com/ObserveFlow/observeflow-go/observeflowotel"
+
+cfg := observeflow.Configuration{Service: "booking-api", AppVersion: version, MainContext: ctx}
+observeflow.Configure(cfg)
+shutdown, err := observeflowotel.Start(ctx, cfg) // reads OBSERVEFLOW_* variables for empty fields
+if err != nil {
+	log.Fatal(err)
+}
+defer shutdown(context.Background())
+
+http.ListenAndServe(addr, observeflow.Handler(otelhttp.NewHandler(mux, "server")))
+```
+
+`Start`:
+- sets the global tracer provider, meter provider and W3C trace context propagator;
+- exports over OTLP/gRPC to `Endpoint` with the API key;
+- reports Go runtime metrics (memory, goroutines) and process CPU time, unless `Options.NoRuntimeMetrics` is set;
+- exports counters and histograms as deltas.
+
+**Linking errors to traces.** Pass the request's `context.Context` when reporting. The event then carries the trace and span IDs of the span in it, and shows on that trace:
+
+```go
+observeflow.Error(err, ctx, observeflow.Fields{"booking_id": id})
+```
+
+`Handler` passes the request's context for panics, so crashes link to their trace too.
 
 ## Crashes
 

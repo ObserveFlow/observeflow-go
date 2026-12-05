@@ -1,6 +1,7 @@
 package observeflow
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	observeflowv1 "github.com/ObserveFlow/observeflow-proto/observeflow/v1"
@@ -99,9 +101,15 @@ func capture(st *state, n notice, rawData ...[]any) *pending {
 				if v.Text != "" {
 					ev.Message = validUTF8(v.Text)
 				}
+			case context.Context:
+				// Link the event to the OpenTelemetry span in the context,
+				// so it shows on its trace.
+				if sc := trace.SpanContextFromContext(v); sc.IsValid() {
+					ev.TraceId, ev.SpanId = sc.TraceID().String(), sc.SpanID().String()
+				}
 			case nil:
 			default:
-				st.logf("ignoring an argument of type %T; pass Severity, Fields, ErrorClass or Message", d)
+				st.logf("ignoring an argument of type %T; pass Severity, Fields, ErrorClass, Message or a context.Context", d)
 			}
 		}
 	}

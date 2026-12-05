@@ -92,7 +92,9 @@ func Configure(config Configuration) {
 }
 
 // Notify reports err. The event is a handled WARNING unless rawData contains
-// a Severity. rawData may also contain Fields, ErrorClass and Message.
+// a Severity. rawData may also contain Fields, ErrorClass and Message, and a
+// context.Context: when it carries an OpenTelemetry span, the event is linked
+// to that span's trace.
 //
 // The event is queued and Notify returns at once, unless the notifier is
 // Synchronous. The error is not nil when nothing will be sent.
@@ -224,7 +226,8 @@ func (n *Notifier) Handler(h http.Handler, rawData ...any) http.Handler {
 		defer func() {
 			if p := recover(); p != nil {
 				if p != http.ErrAbortHandler {
-					n.client.notifyPanic(p, true, n.rawData, rawData)
+					// The request's context links the crash to its trace.
+					n.client.notifyPanic(p, true, n.rawData, append([]any{r.Context()}, rawData...))
 				}
 				panic(p)
 			}
